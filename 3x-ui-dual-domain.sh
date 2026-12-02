@@ -1287,7 +1287,40 @@
 #   Host ≠ SNI без версии nginx; арбитр отката не меняется (SNI-поведение
 #   у старого и нового формата щита одинаковое).
 #   Панельный vhost 8443 и порт 80 не затронуты и раньше.
-VERSION="0.8.0"
+#
+# v0.8.1: свой сайт-заглушка (decoy) вместо банковского шаблона.
+#   Владельцы часто хотят на домен-обложку свой правдоподобный сайт, а не
+#   случайный шаблон из банка. Схема от содержимого не зависит (nginx отдаёт
+#   только статику), поэтому подмена безопасна. Что добавлено:
+#   (1) install, шаг [7/10]: необязательный вопрос — Enter = банк (как
+#   раньше, поведение старых установок не меняется), «1» = свой HTML-файл
+#   на сервере, «2» = свой сайт архивом по URL (zip/tar.gz со статикой);
+#   неинтерактивно: sudo DECOY_FILE=/path.html bash … install или
+#   sudo DECOY_URL=https://host/site.zip bash … install.
+#   (2) Новая команда set-decoy (меню 15): сменить заглушку в любой момент
+#   без переустановки — файл/URL/вернуть банковский шаблон; показывает,
+#   какой декой стоит сейчас (маркер /var/www/.decoy-reality-owner — ВНЕ
+#   web-root, наружу не отдаётся).
+#   (3) Валидатор при укладке: по листингу ДО распаковки — пути «..»/абсолютные,
+#   развёрнутый объём ≤20 МБ и ≤2000 записей (zip-бомба отсекается до
+#   распаковки); после — symlink/hard link, отсутствие index.html,
+#   не-статику (.php/.cgi/.sh/.py/.pl/.htaccess, wp-* следы CMS),
+#   служебные файлы (.git/.svn/.hg/.env*); права нормализуются 755/644.
+#   Предупреждает (y/N): формы логина (паттерн фишинга), чужие бренды,
+#   слова vpn/proxy в контенте. Провал укладки = честный отказ, текущий
+#   декой не тронут (в install — WARN и прежний декой, установка не падает).
+#   (4) Повторный install при живом маркере НЕ затирает свой декой банком
+#   (печатает «сохраняю свой сайт»); restore/upgrade содержимое каталога
+#   не трогают и раньше. healthcheck [6] печатает INFO о своём сайте
+#   по маркеру (сравнения с шаблоном в hc нет).
+#   (5) Карточка ?15: чек-лист правдоподобия (соответствие смыслу домена,
+#   живой вид, без форм входа и чужих брендов, только статика; банк из 22
+#   нейтральных шаблонов сбалансирован годами — свой декой = ответственность
+#   владельца).
+#   Затронут только decoy №2 (домен-обложка Reality): decoy №1 (домен
+#   панели) остаётся из банка. Zero-SNI Shield ссылается на тот же каталог
+#   root — юзер-дкой пользуются и зонды Host≠SNI, менять щит не нужно.
+VERSION="0.8.1"
 AWG_REBOOT_FLAG="/etc/x-ui/.awg-reboot-needed"
 
 # CLAUDE-FIX-v203: GITHUB_TOKEN больше не нужен.
@@ -4496,6 +4529,34 @@ cmd_install() {
     SUB_TITLE="${SUB_TITLE:0:60}"
   fi
 
+  # v0.8.1: свой decoy-сайт на домене-обложке (decoy №2). Банк — дефолт (Enter):
+  # поведение прежних версий сохраняется. env DECOY_FILE/DECOY_URL задают то же
+  # без вопроса (проверки формата — на месте применения, шаг [7/10]).
+  DECOY_KIND="bank"; DECOY_SRC=""
+  if [[ -n "${DECOY_URL:-}" && -n "${DECOY_FILE:-}" ]]; then
+    echo "ОШИБКА: заданы оба DECOY_URL и DECOY_FILE — выбери один."
+    exit 1
+  fi
+  if [[ -n "${DECOY_URL:-}" ]]; then
+    DECOY_KIND="url"; DECOY_SRC="${DECOY_URL}"
+  elif [[ -n "${DECOY_FILE:-}" ]]; then
+    DECOY_KIND="file"; DECOY_SRC="${DECOY_FILE}"
+  else
+    read -rp "Сайт-заглушка на домене-обложке ${REALITY_DOMAIN}: Enter — шаблон из банка (22), 1 — свой HTML-файл на сервере, 2 — свой сайт архивом по URL: " DECOY_ANS
+    DECOY_ANS="${DECOY_ANS//[$'\r\n']/}"
+    case "$DECOY_ANS" in
+      "") : ;;
+      1) DECOY_KIND="file"
+         read -rp "  Путь к своему HTML-файлу (напр. /root/mysite.html): " DECOY_SRC
+         ;;
+      2) DECOY_KIND="url"
+         read -rp "  URL архива .zip/.tar.gz со статикой сайта: " DECOY_SRC
+         ;;
+      *) echo "  Не понял «${DECOY_ANS}» — оставляю шаблон из банка (сменить позже: bash $0 set-decoy)." ;;
+    esac
+    DECOY_SRC="${DECOY_SRC//[$'\r\n']/}"
+  fi
+
   # v0.7.7: явный --bind-ip/BIND_IP обходит автоопределение; проверки те же —
   # формат и назначенность интерфейсу (stream-роутер слушает явный адрес,
   # NAT не поддерживается)
@@ -4550,6 +4611,13 @@ cmd_install() {
     echo "Настройки подписок:    не применять (останутся значения панели)"
   else
     echo "Настройки подписок:    рекомендованные (Clash/Happ/Incy)${SUB_TITLE:+, название: ${SUB_TITLE}}"
+  fi
+  if [[ "$DECOY_KIND" == "file" ]]; then
+    echo "Сайт-обложка:          свой файл ${DECOY_SRC} (при провале проверок — шаблон из банка)"
+  elif [[ "$DECOY_KIND" == "url" ]]; then
+    echo "Сайт-обложка:          свой сайт по URL ${DECOY_SRC} (при провале — шаблон из банка)"
+  else
+    echo "Сайт-обложка:          шаблон из банка (22)"
   fi
   echo "Ядро панели:           lucx-ui (AWG 3.1 нативно)"
   echo
@@ -6655,9 +6723,45 @@ EOF40422
   [[ "$idx2" == "$idx1" ]] && idx2=$(( (idx2 + 1) % TEMPLATE_COUNT ))
 
   run_template "$((idx1 + 1))" > "${DECOY_ROOT_1}/index.html"
-  run_template "$((idx2 + 1))" > "${DECOY_ROOT_2}/index.html"
-  echo "  Decoy №1 (${DOMAIN}):          шаблон #$((idx1 + 1))/${TEMPLATE_COUNT}"
-  echo "  Decoy №2 (${REALITY_DOMAIN}):   шаблон #$((idx2 + 1))/${TEMPLATE_COUNT}"
+  # v0.8.1 (аудит В4): повторный install не затирает свой decoy банка молча —
+  # при живом маркере банковские записи в ROOT_2 пропускаются (штатный ремонт
+  # install→restore сохраняет сайт владельца; замена на новый свой сайт идёт
+  # ниже, через decoy_user_install).
+  if decoy_is_user; then
+    # досоздаём снимок банка из СВЕЖЕСГЕНЕРИРОВАННОГО шаблона, не из боевого
+    # каталога (там сайт владельца; decoy_bank_snapshot из-за гейта decoy_is_user
+    # здесь всегда выходит сразу — аудит r3). Снимок гарантирует «вернуть банк»
+    # и при живом маркере НЕ зависит от DECOY_KIND (мелочь r4: юзер может класть
+    # новый сайт повторно, а .bank быть удалён — «вернуть банк» обязан работать).
+    if [[ ! -f "$(decoy_bank_dir)/index.html" ]]; then
+      mkdir -p "$(decoy_bank_dir)"
+      run_template "$((idx2 + 1))" > "$(decoy_bank_dir)/index.html"
+      run_err404  "$((idx2 + 1))" > "$(decoy_bank_dir)/404.html"
+      cat > "$(decoy_bank_dir)/robots.txt" <<ROBOTS
+User-agent: *
+Allow: /
+Sitemap: https://${REALITY_DOMAIN}/sitemap.xml
+ROBOTS
+      cat > "$(decoy_bank_dir)/sitemap.xml" <<SITEMAP
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://${REALITY_DOMAIN}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
+</urlset>
+SITEMAP
+      chown -R www-data:www-data "$(decoy_bank_dir)"
+      echo "  Снимок банка для отката создан: $(decoy_bank_dir)"
+    fi
+    echo "  Decoy №1 (${DOMAIN}):          шаблон #$((idx1 + 1))/${TEMPLATE_COUNT}"
+    if [[ "$DECOY_KIND" == "bank" ]]; then
+      echo "  Decoy №2 (${REALITY_DOMAIN}):   сохраняю свой сайт (маркер; вернуть банк — bash $0 set-decoy)"
+    else
+      echo "  Decoy №2 (${REALITY_DOMAIN}):   свой сайт на месте, заменяется новым (см. шаг ниже)"
+    fi
+  else
+    run_template "$((idx2 + 1))" > "${DECOY_ROOT_2}/index.html"
+    echo "  Decoy №1 (${DOMAIN}):          шаблон #$((idx1 + 1))/${TEMPLATE_COUNT}"
+    echo "  Decoy №2 (${REALITY_DOMAIN}):   шаблон #$((idx2 + 1))/${TEMPLATE_COUNT}"
+  fi
 
   chown -R www-data:www-data "$DECOY_ROOT_1" "$DECOY_ROOT_2"
 
@@ -6676,19 +6780,56 @@ ROBOTS
 SITEMAP
   run_err404 "$((idx1 + 1))" > "${DECOY_ROOT_1}/404.html"
 
-  # Decoy №2 (reality domain)
-  cat > "${DECOY_ROOT_2}/robots.txt" <<ROBOTS
+  # Decoy №2 (reality domain): при живом юзер-дкое extras банка не пишем СОВСЕМ —
+  # даже если сейчас будет укладываться новый свой сайт: старый жив до замены,
+  # а банк поверх юзерских robots/404 — частичная порча при провале валидации
+  # (сам нашёл при r5; гейт был «is_user && bank», стал просто «is_user»)
+  if ! decoy_is_user; then
+    cat > "${DECOY_ROOT_2}/robots.txt" <<ROBOTS
 User-agent: *
 Allow: /
 Sitemap: https://${REALITY_DOMAIN}/sitemap.xml
 ROBOTS
-  cat > "${DECOY_ROOT_2}/sitemap.xml" <<SITEMAP
+    cat > "${DECOY_ROOT_2}/sitemap.xml" <<SITEMAP
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://${REALITY_DOMAIN}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
 </urlset>
 SITEMAP
-  run_err404 "$((idx2 + 1))" > "${DECOY_ROOT_2}/404.html"
+    run_err404 "$((idx2 + 1))" > "${DECOY_ROOT_2}/404.html"
+  fi
+
+  # --- v0.8.1: свой decoy-сайт (decoy №2) ---
+  # Банк уже уложен выше (или сохранён юзер-дкой) — при любом отказе ниже
+  # прежнее содержимое остаётся рабочим: установка не падает.
+  if [[ "$DECOY_KIND" != "bank" ]]; then
+    echo "  Свой decoy (${DECOY_KIND}): ${DECOY_SRC}"
+    if decoy_user_stage "$DECOY_SRC" "$DECOY_KIND"; then
+      if decoy_user_validate "$DECOY_STAGE_DIR/content"; then
+        if decoy_user_confirm_warn "$DECOY_STAGE_DIR/content"; then
+          # снимок банка делает decoy_user_install (по живому каталогу);
+          # на чистой ноде (без маркера) живой каталог только что создан
+          # банком — снимок и есть он; при живом юзер-дкое снимок досоздан
+          # веткой выше из свежего шаблона
+          if decoy_user_install "$DECOY_STAGE_DIR/content"; then
+            echo "  Decoy №2: уложен свой сайт"
+          elif [[ $? -eq 2 ]]; then
+            echo "  КРИТИЧНО: укладка сорвалась и откат не удался — боевой каталог проверь вручную; установка продолжается."
+          else
+            echo "  WARN: свой decoy не уложился — прежний декой без изменений (см. сообщение выше)."
+          fi
+        else
+          echo "  Отмена по предупреждениям контента — прежний декой без изменений (сменить: bash $0 set-decoy)."
+        fi
+      else
+        echo "  WARN: свой decoy не прошёл проверки — прежний декой без изменений (сменить: bash $0 set-decoy)."
+      fi
+    else
+      echo "  WARN: свой decoy не подготовился — прежний декой без изменений (сменить: bash $0 set-decoy)."
+    fi
+    # очистка во всех путях (аудит Ж6): при пустой DECOY_STAGE_DIR безвредна
+    decoy_stage_cleanup
+  fi
 
   # --- [7.5/10] nginx connection limits ---
   echo "=== [7.5/10] nginx: лимиты соединений и файловых дескрипторов ==="
@@ -7742,6 +7883,10 @@ cmd_healthcheck() {
   echo
 
   echo "=== [6] Decoy-сайты и панель ==="
+  # v0.8.1: юзер-дкой помечается, а не «неизвестный шаблон» — контент владелец положил сам
+  if decoy_is_user; then
+    echo "  Decoy №2: свой сайт (маркер ${DECOY_USER_MARKER}; сменить/вернуть банк: bash $0 set-decoy)"
+  fi
   if [[ -n "${SERVER_IP:-}" ]]; then
     code1=$(curl -sk --max-time 8 -o /dev/null -w "%{http_code}" "https://${DOMAIN}" --resolve "${DOMAIN}:443:${SERVER_IP}" 2>/dev/null || echo "000")
     [[ "$code1" == "200" ]] && check "Decoy №1 (${DOMAIN}) HTTP 200" ok || check "Decoy №1 код ${code1}" fail
@@ -8712,6 +8857,329 @@ zsn_host_mismatch_server() { # порт sni host
     "https://${2}:${1}/" 2>/dev/null | grep -i '^server:' | tr -d '\r\n' || true
 }
 
+# ================== v0.8.1: свой decoy-сайт (decoy №2, домен-обложка Reality) ==================
+# Маркер юзер-декоя — файл РЯДОМ с decoy-каталогом, не внутри: файлы в web-root
+# отдаются наружу (запрета на dot-файлы в nginx нет), а путь .lucx-decoy-owner
+# в корне сайта — лишний отпечаток «здесь lucx со своим сайтом». Наличие маркера
+# = содержимое пользовательское: healthcheck печатает INFO «свой сайт», повторный
+# install не затирает его банком, set-decoy показывает состояние честно.
+DECOY_USER_MARKER=".decoy-reality-owner"
+DECOY_MAX_BYTES=$((20*1024*1024))
+DECOY_MAX_FILES=2000
+
+decoy_user_marker_path() { echo "/var/www/${DECOY_USER_MARKER}"; }
+decoy_bank_dir()         { echo "/var/www/decoy-reality.bank"; }
+
+# decoy_is_user: юзер-декой сейчас активен (маркер на месте)
+decoy_is_user() { [[ -f "$(decoy_user_marker_path)" ]]; }
+
+# decoy_user_warn_scan "каталог": мягкие предупреждения (возврат 0 = есть что показать).
+# Проверки сознательно grep-овые: задача — отсечь очевидные паттерны фишинга/палева,
+# а не оценить вкус владельца. Ищем в тексте страниц (включая title): grep -q без
+# head/конвейеров — под pipefail длинный вывод grep не гибнет от SIGPIPE.
+# Паттерны слов могут задеть и код страницы (CSS-класс .vpn) — это сознательно:
+# предупреждение мягкое (y/N), ложный повод лучше пропущенного.
+decoy_user_warn_scan() {
+  local d="$1" idx hits=() brand title
+  idx="$(find "$d" -name index.html -print -quit 2>/dev/null)"
+  [[ -n "$idx" ]] || return 1
+  # формы логина/пароля на юзерском домене — паттерн фишинга: абуза при проверке почти гарантирована
+  if grep -RqiE 'type=["'"'"']?password|<form[^>]*(login|signin|password)' "$d" --include='*.html' --include='*.htm' 2>/dev/null; then
+    hits+=("на сайте есть формы логина/пароля — выглядит как фишинговая страница, для проверяющего это красный флаг")
+  fi
+  # известные бренды в контенте — риск жалоб правообладателей
+  for brand in google facebook instagram whatsapp telegram netflix paypal сбербанк тинькофф яндекс mail.ru; do
+    if grep -Rqi -- "${brand}" "$d" --include='*.html' --include='*.htm' 2>/dev/null; then
+      hits+=("в контенте упоминается бренд «${brand}» — чужие бренды на заглушке увеличивают риск жалоб")
+      break
+    fi
+  done
+  # палево прямым текстом
+  title=$(sed -n 's/.*<title>\(.*\)<\/title>.*/\1/p' "$idx" | head -n1)
+  if grep -qiE 'vpn|proxy|прокси|vless|hysteria' <<<"$title"; then
+    hits+=("в <title> есть слова vpn/proxy/vless — для обложки это прямое палево")
+  fi
+  if grep -qiE '\b(vpn|vless|hysteria|amnezia|shadowsocks)\b' "$idx"; then
+    hits+=("в тексте страницы есть слова vpn/vless/hysteria/amnezia/shadowsocks — аналитик может счесть сайт прокси-сервисом по одному этому")
+  fi
+  [[ ${#hits[@]} -gt 0 ]] || return 1
+  echo "  Предупреждения по содержимому заглушки:"
+  local h
+  for h in "${hits[@]}"; do echo "    - $h"; done
+  return 0
+}
+
+# decoy_user_extract "архив" "каталог": распаковка. Формат по суффиксу; отказ на всё,
+# что не .zip/.tar.gz/.tgz. Проверки ДО распаковки — по листингу: пути с «..» и
+# абсолютные (traversal наружу каталога), суммарный развёрнутый размер и число
+# записей (20 МБ распакованного — zip-бомба из маленького архива не пройдёт);
+# ПОСЛЕ — не-файлы (symlink) и hard link (связь с файлом вне каталога).
+decoy_user_extract() {
+  local src="$1" dst="$2" rc=0 list total nf
+  case "$src" in
+    *.tar.gz|*.tgz)
+      if ! list=$(timeout 60 tar -tzf "$src" 2>/dev/null); then
+        echo "ОШИБКА: архив не читается (битый tar.gz)."
+        return 1
+      fi
+      if grep -qE '(^|/)\.\.(/|$)|^/' <<<"$list"; then
+        echo "ОШИБКА: в архиве есть пути с «..» или абсолютные — распаковка наружу запрещена."
+        return 1
+      fi
+      # строки файлов tar -tv: размер в $3 только при владельце/группе без
+      # пробелов; --numeric-owner держит формат стабильным (ставим ДО -f:
+      # после имени файла под POSIXLY_CORRECT опция считается элементом —
+      # аудит, мелочь r4). Отказ «в открытое»: непустой листинг с суммой 0 =
+      # второе чтение сорвалось (аудит Ж2 r3)
+      total=$(timeout 60 tar --numeric-owner -tvzf "$src" 2>/dev/null | awk '{s+=$3} END{print s+0}')
+      nf=$(wc -l <<<"$list")
+      if (( nf > 0 )) && (( total == 0 )); then
+        echo "ОШИБКА: не получилось посчитать размер по листингу архива — отказываю (безопаснее, чем без лимита)."
+        return 1
+      fi
+      ;;
+    *.zip)
+      command -v unzip >/dev/null 2>&1 || { echo "ОШИБКА: unzip не установлен (apt install unzip)."; return 1; }
+      if ! list=$(timeout 60 unzip -Z1 "$src" 2>/dev/null); then
+        echo "ОШИБКА: архив не читается (битый zip)."
+        return 1
+      fi
+      if grep -qE '(^|/)\.\.(/|$)|^/' <<<"$list"; then
+        echo "ОШИБКА: в архиве есть пути с «..» или абсолютные — распаковка наружу запрещена."
+        return 1
+      fi
+      # строки файлов unzip -l распознаём по колонке даты (формат Info-ZIP:
+      # «  Length  Date  Time  Name», итог — «12345678  123 files» без даты);
+      # отбор по $2=="files" не работал: там число, а слово files стоит в $3
+      # (аудит В5 r3). Имена с пробелами на $1/$2 не сказываются.
+      total=$(timeout 60 unzip -l "$src" 2>/dev/null | awk '$2 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ {s+=$1} END{print s+0}')
+      nf=$(wc -l <<<"$list")
+      if (( nf > 0 )) && (( total == 0 )); then
+        echo "ОШИБКА: не получилось посчитать размер по листингу архива — отказываю (безопаснее, чем без лимита)."
+        return 1
+      fi
+      ;;
+    *)
+      echo "ОШИБКА: не .tar.gz/.tgz/.zip: $(basename "$src")"
+      return 1
+      ;;
+  esac
+  if (( total > DECOY_MAX_BYTES )); then
+    echo "ОШИБКА: в развёрнутом виде ${total} байт — больше ${DECOY_MAX_BYTES} (похоже на бомбу)."
+    return 1
+  fi
+  if (( nf > DECOY_MAX_FILES )); then
+    echo "ОШИБКА: записей ${nf} — больше ${DECOY_MAX_FILES}."
+    return 1
+  fi
+  mkdir -p "$dst"
+  case "$src" in
+    *.zip) unzip -q -o "$src" -d "$dst" >/dev/null 2>&1 || rc=1 ;;
+    *)      tar -xzf "$src" -C "$dst" 2>/dev/null || rc=1 ;;
+  esac
+  if [[ $rc -ne 0 ]]; then
+    echo "ОШИБКА: архив не распаковался (битый или не тот формат)."
+    return 1
+  fi
+  if find "$dst" \! -type d \! -type f -print -quit 2>/dev/null | grep -q .; then
+    echo "ОШИБКА: в архиве есть не-файлы (символьные ссылки и т.п.) — для статики запрещено."
+    return 1
+  fi
+  if find "$dst" -type f -links +1 -print -quit 2>/dev/null | grep -q .; then
+    echo "ОШИБКА: в архиве есть hard link (связь с файлом вне каталога) — для статики запрещено."
+    return 1
+  fi
+  return 0
+}
+
+# decoy_user_stage "источник" "тип (file|url)": подготовка содержимого. Результат —
+# всегда в $DECOY_STAGE_DIR/content (одна точка для валидации и укладки). Все проверки
+# до касания боевого каталога; временный каталог убирает вызывший (decoy_stage_cleanup).
+# file: одиночный .html/.htm; url: https-архив .zip/.tar.gz (лимит 20 МБ по --max-filesize).
+decoy_user_stage() {
+  local src="$1" kind="$2" arch only asz
+  if ! DECOY_STAGE_DIR=$(mktemp -d /tmp/lucx-decoy-XXXXXX); then
+    DECOY_STAGE_DIR=""
+    echo "ОШИБКА: mktemp не смог создать временный каталог."
+    return 1
+  fi
+  mkdir -p "$DECOY_STAGE_DIR/content"
+  if [[ "$kind" == "file" ]]; then
+    if [[ ! -f "$src" ]]; then echo "ОШИБКА: файл не найден: ${src}"; return 1; fi
+    case "$src" in
+      *.html|*.htm)
+        if ! cp "$src" "$DECOY_STAGE_DIR/content/index.html"; then
+          echo "ОШИБКА: файл не читается: ${src}"
+          return 1
+        fi
+        ;;
+      *) echo "ОШИБКА: для файла ожидался .html/.htm (архивы — по URL): ${src}"; return 1 ;;
+    esac
+    return 0
+  fi
+  case "$src" in
+    https://*) : ;;
+    *) echo "ОШИБКА: URL должен начинаться с https:// : ${src}"; return 1 ;;
+  esac
+  case "$src" in
+    *.zip)          arch="$DECOY_STAGE_DIR/src.zip" ;;
+    *.tar.gz|*.tgz) arch="$DECOY_STAGE_DIR/src.tar.gz" ;;
+    *) echo "ОШИБКА: по URL ожидается архив .zip или .tar.gz (одна страница по URL не принимается): ${src}"; return 1 ;;
+  esac
+  echo "  Качаю ${src} ..."
+  # --max-filesize работает только при Content-Length; без него (chunked, старые
+  # curl) сверяем фактический размер после скачивания
+  if ! curl -fsSL --max-time 300 --max-filesize "$DECOY_MAX_BYTES" -o "$arch" "$src"; then
+    echo "ОШИБКА: скачать не удалось (сеть, 404, или больше ${DECOY_MAX_BYTES} байт)."
+    return 1
+  fi
+  asz=$(stat -c %s "$arch" 2>/dev/null || echo 0)
+  if (( asz > DECOY_MAX_BYTES )); then
+    echo "ОШИБКА: архив ${asz} байт — больше ${DECOY_MAX_BYTES}."
+    return 1
+  fi
+  decoy_user_extract "$arch" "$DECOY_STAGE_DIR/content" || return 1
+  rm -f "$arch"
+  # архив с одной каталог-обёрткой (site.zip -> site/index.html): спускаемся внутрь;
+  # dotglob — переносить и скрытые записи (.git/.env отсеет валидатор)
+  if [[ ! -f "$DECOY_STAGE_DIR/content/index.html" ]]; then
+    only=$(find "$DECOY_STAGE_DIR/content" -mindepth 1 -maxdepth 1 -type d -print -quit 2>/dev/null)
+    if [[ -n "$only" ]] && [[ $(find "$DECOY_STAGE_DIR/content" -mindepth 1 -maxdepth 1 | wc -l) -eq 1 ]]; then
+      ( shopt -s dotglob; mv "$only"/* "$DECOY_STAGE_DIR/content/" ) 2>/dev/null || true
+      rmdir "$only" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+decoy_stage_cleanup() { [[ -n "${DECOY_STAGE_DIR:-}" && -d "$DECOY_STAGE_DIR" ]] && rm -rf "$DECOY_STAGE_DIR"; DECOY_STAGE_DIR=""; }
+
+# decoy_user_validate "каталог": жёсткие проверки подготовленного содержимого.
+# Отказ = не укладываем, боевой декой не тронут.
+decoy_user_validate() {
+  local d="$1" f cnt sz
+  [[ -f "$d/index.html" ]] || { echo "ОШИБКА: в материале нет index.html на верхнем уровне (сайт должен открываться с корня)."; return 1; }
+  sz=$(du -sb "$d" 2>/dev/null | cut -f1)
+  if [[ -n "$sz" && "$sz" -gt "$DECOY_MAX_BYTES" ]]; then
+    echo "ОШИБКА: материал больше ${DECOY_MAX_BYTES} байт (${sz})."; return 1
+  fi
+  cnt=$(find "$d" -type f | wc -l)
+  (( cnt <= DECOY_MAX_FILES )) || { echo "ОШИБКА: файлов ${cnt} — больше ${DECOY_MAX_FILES}."; return 1; }
+  # не-статика: nginx её не исполняет, но PHP/CMS-файлы в корне сайта — признак
+  # выгрузки «как есть» и лишняя поверхность при будущих правках конфигурации
+  if f=$(find "$d" -type f \( -name '*.php' -o -name '*.cgi' -o -name '*.sh' -o -name '*.py' -o -name '*.pl' -o -name '*.asp' -o -name '*.aspx' -o -name '*.jsp' -o -name '*.htaccess' \) -print -quit 2>/dev/null); [[ -n "$f" ]]; then
+    echo "ОШИБКА: не-статика запрещена: ${f#"$d"/} — сайт должен быть чистой статикой (HTML/CSS/JS/картинки)."
+    return 1
+  fi
+  if f=$(find "$d" \( -name 'wp-admin*' -o -name 'wp-content*' -o -name 'wp-config*' \) -print -quit 2>/dev/null); [[ -n "$f" ]]; then
+    echo "ОШИБКА: следы WordPress (${f#"$d"/}) — выгрузите сайт статикой (например, wget --mirror), без CMS-файлов."
+    return 1
+  fi
+  # служебное/секретное: .git/.svn/.hg отдают конфиг репозитория, .env — ключи;
+  # в web-root запрета на dot-файлы нет
+  if f=$(find "$d" \( -name '.git' -o -name '.gitignore' -o -name '.svn' -o -name '.hg' -o -name '.env*' \) -print -quit 2>/dev/null); [[ -n "$f" ]]; then
+    echo "ОШИБКА: служебные файлы в материале (${f#"$d"/}: .git/.env и т.п.) — выгрузите чистую статику, без каталога репозитория и секретов."
+    return 1
+  fi
+  return 0
+}
+
+# decoy_user_confirm_warn "каталог": мягкие предупреждения перед укладкой.
+# Интерактивно — спрашивает y/N; неинтерактивно (env/pipe) — печатает и продолжает.
+decoy_user_confirm_warn() {
+  local d="$1" ans
+  if ! decoy_user_warn_scan "$d"; then return 0; fi
+  if [[ -t 0 ]]; then
+    read -rp "  Всё равно уложить свой decoy? [y/N]: " ans || ans=""
+    [[ "$ans" =~ ^[Yy]$ ]]
+  else
+    echo "  (неинтерактивный режим: продолжаю с этими предупреждениями)"
+    return 0
+  fi
+}
+
+# decoy_bank_snapshot: спрятать копию банковского decoy (index/404/robots/sitemap)
+# в /var/www/decoy-reality.bank — для set-decoy «вернуть банк». Снимаем только
+# с банковского содержимого (без маркера) и только если снимка ещё нет.
+decoy_bank_snapshot() {
+  local live="/var/www/decoy-reality" bank
+  bank=$(decoy_bank_dir)
+  if decoy_is_user || [[ -f "$bank/index.html" ]]; then return 0; fi
+  [[ -f "$live/index.html" ]] || return 0
+  mkdir -p "$bank"
+  cp -a "$live/index.html" "$bank/" 2>/dev/null || true
+  [[ -f "$live/404.html" ]] && cp -a "$live/404.html" "$bank/" 2>/dev/null || true
+  [[ -f "$live/robots.txt" ]] && cp -a "$live/robots.txt" "$bank/" 2>/dev/null || true
+  [[ -f "$live/sitemap.xml" ]] && cp -a "$live/sitemap.xml" "$bank/" 2>/dev/null || true
+  chown -R www-data:www-data "$bank"
+}
+
+# decoy_user_install "stage-content-каталог": укладка на боевое место.
+# Порядок: копия в dst.new → два rename (боевой каталог всегда существует или его
+# нет ровно один mv) → маркер → robots-фоллбэк. Прежний декой не теряется:
+# банковский уходит в .bank (однократно, decoy_bank_snapshot), любой — в .bak-*.
+# REALITY_DOMAIN должна быть установлена вызывающим (read_domains в set-decoy;
+# в install она уже есть).
+decoy_user_install() {
+  local content="$1" dst="/var/www/decoy-reality" bak was_user
+  decoy_bank_snapshot
+  was_user=0; decoy_is_user && was_user=1
+  bak="${dst}.bak-$(date +%Y%m%d-%H%M%S)"
+  if ! rm -rf "${dst}.new"; then   # остаток оборванного запуска не должен попасть в новый декой
+    echo "ОШИБКА: не удалось очистить ${dst}.new — ничего не менялось."
+    return 1
+  fi
+  mkdir -p "${dst}.new"
+  if ! cp -a "$content"/. "${dst}.new"/; then
+    rm -rf "${dst}.new"
+    echo "ОШИБКА: не получилось скопировать содержимое в ${dst}.new."
+    return 1
+  fi
+  # нормализация прав: архивы, собранные на Windows/в git, несут 000/777/setuid
+  find "${dst}.new" -type d -exec chmod 755 {} + 2>/dev/null || true
+  find "${dst}.new" -type f -exec chmod 644 {} + 2>/dev/null || true
+  chown -R www-data:www-data "${dst}.new"
+  # robots.txt: юзерский сохраняется; если нет — наш в стиле банка (Allow);
+  # строку Sitemap добавляем только если sitemap.xml реально ляжет в корень
+  if [[ ! -f "${dst}.new/robots.txt" ]]; then
+    if [[ -f "${dst}.new/sitemap.xml" ]]; then
+      printf 'User-agent: *\nAllow: /\nSitemap: https://%s/sitemap.xml\n' "${REALITY_DOMAIN}" > "${dst}.new/robots.txt"
+    else
+      printf 'User-agent: *\nAllow: /\n' > "${dst}.new/robots.txt"
+    fi
+    echo "  robots.txt: наш (Allow, как у банка) — своего в материале не было"
+  fi
+  if [[ -d "$dst" ]]; then
+    if ! mv "$dst" "$bak"; then
+      rm -rf "${dst}.new"
+      echo "ОШИБКА: не получилось спрятать прежний decoy в ${bak} — ничего не менялось."
+      return 1
+    fi
+  fi
+  if ! mv "${dst}.new" "$dst"; then
+    echo "ОШИБКА: перенос нового содержимого не удался — раскатываю прежнее."
+    if [[ -d "$bak" ]]; then
+      if mv "$bak" "$dst"; then
+        echo "  Откачено на прежний decoy."
+      else
+        echo "  КРИТИЧНО: откат не удался — прежний decoy лежит в ${bak}; выполни: mv '${bak}' '${dst}'"
+        return 2
+      fi
+    fi
+    (( was_user )) || rm -f "$(decoy_user_marker_path)"
+    return 1
+  fi
+  # успех: маркер юзер-декоя (вне web-root — см. шапку блока). Сбой записи НЕ
+  # роняет укладку (сайт уже на месте), но без маркера hc покажет «шаблон из
+  # банка», а повторный install не распознает юзер-дкой и затрёт его банком —
+  # поэтому WARN громкий (мелочь r3: комментарий приведён к коду)
+  if ! printf 'user\n' > "$(decoy_user_marker_path)"; then
+    echo "  WARN: маркер юзер-декоя не записался — hc покажет «шаблон из банка», а повторный install может затереть сайт банком; перезапусти set-decoy или создай файл $(decoy_user_marker_path) вручную."
+  fi
+  [[ -d "$bak" ]] && echo "  Прежний decoy сохранён: ${bak} (удали сам, когда проверишь новый)"
+  return 0
+}
+
 cmd_zero_sni_shield() {
   if [[ $EUID -ne 0 ]]; then
     echo "Запусти от root: sudo bash $0 zero-sni-shield"
@@ -8887,6 +9355,180 @@ cmd_zero_sni_shield() {
   fi
   [[ -n "$sh_bak" ]] && rm -f "$sh_bak"
   echo "OK: Zero-SNI Shield включён (порты: ${ports// /, }). Голый IP больше не отдаёт сертификат домена."
+}
+
+# ================== SET-DECOY (v0.8.1): свой сайт-заглушка decoy №2 ==================
+# Смена содержимого домена-обложки Reality без переустановки. Схема от содержимого
+# не зависит (nginx отдаёт только статику), поэтому правится один каталог.
+# Контрольная проба после укладки — через адрес прослушивания stream-роутера и 443
+# (штатный путь клиента); при провале автоматический откат на прежнее содержимое.
+
+cmd_set_decoy() {
+  if [[ $EUID -ne 0 ]]; then
+    echo "Запустите от root: sudo bash $0 set-decoy"
+    exit 1
+  fi
+  # install-подобные команды идут через lucx_scheme_lock; set-decoy каталогной
+  # природы — гонки с install/restore тоже возможны, поэтому лочим так же
+  lucx_scheme_lock "set-decoy"
+  read_domains
+  if [[ -z "${REALITY_DOMAIN:-}" ]]; then
+    echo "ОШИБКА: Reality-домен не определён из ${CREDS_FILE}."
+    exit 1
+  fi
+  local dst="/var/www/decoy-reality"
+  if [[ ! -f "$dst/index.html" ]]; then
+    echo "ОШИБКА: нет ${dst}/index.html — схема развёрнута не полностью (сначала install)."
+    exit 1
+  fi
+  echo "Домен-обложка:         ${REALITY_DOMAIN}"
+  if decoy_is_user; then
+    echo "Текущая заглушка:      свой сайт (маркер)"
+  else
+    echo "Текущая заглушка:      шаблон из банка"
+  fi
+  echo
+  echo "Что сделать:"
+  echo "  1 — уложить свой HTML-файл с этого сервера"
+  echo "  2 — уложить свой сайт архивом по URL (.zip/.tar.gz, статики)"
+  echo "  3 — вернуть банковский шаблон (из снимка $(decoy_bank_dir))"
+  echo "  0 — отмена"
+  local ans kind src="" was_user=0
+  decoy_is_user && was_user=1
+  read -rp "Выбор: " ans || ans=""
+  ans="${ans//[$'\r\n']/}"
+  case "$ans" in
+    0|"") echo "Отмена."; exit 0 ;;
+    1) kind="file"
+       read -rp "  Путь к своему HTML-файлу (напр. /root/mysite.html): " src || src=""
+       ;;
+    2) kind="url"
+       read -rp "  URL архива .zip/.tar.gz со статикой сайта (прямая ссылка на файл, без ?параметров): " src || src=""
+       ;;
+    3) kind="bank" ;;
+    *) echo "Не понял «${ans}». Отмена."; exit 0 ;;
+  esac
+  src="${src//[$'\r\n']/}"
+  [[ "$kind" != "bank" && -z "$src" ]] && { echo "Пусто — отмена."; exit 0; }
+
+  if [[ "$kind" == "bank" ]]; then
+    local bank bak
+    bank=$(decoy_bank_dir)
+    if ! decoy_is_user; then
+      echo "Банковский шаблон уже активен — ничего менять не нужно."
+      exit 0
+    fi
+    if [[ ! -f "$bank/index.html" ]]; then
+      echo "ОШИБКА: снимка банка нет (${bank}). Он делается автоматически при укладке"
+      echo "       своего сайта (v0.8.1+). На нодах, где декой был подменён руками до"
+      echo "       v0.8.1, снимка не появится — вернуть банк можно только переустановкой"
+      echo "       схемы (install) или положив файл заново (п.1/2)."
+      exit 1
+    fi
+    # охраняемая замена (аудит В2): копия в dst.new → два rename → маркер прочь.
+    # Сбой посередине оставляет ноду на прежнем (своём) сайте, а не на пустом каталоге.
+    bak="${dst}.bak-$(date +%Y%m%d-%H%M%S)"
+    if ! rm -rf "${dst}.new"; then   # остаток оборванного запуска не должен попасть в банк
+      echo "ОШИБКА: не удалось очистить ${dst}.new — ничего не менялось."
+      exit 1
+    fi
+    mkdir -p "${dst}.new"
+    if ! cp -a "$bank"/. "${dst}.new"/; then
+      rm -rf "${dst}.new"
+      echo "ОШИБКА: не получилось скопировать снимок банка — ничего не менялось."
+      exit 1
+    fi
+    chown -R www-data:www-data "${dst}.new"
+    if ! mv "$dst" "$bak"; then
+      rm -rf "${dst}.new"
+      echo "ОШИБКА: не получилось спрятать текущий сайт в ${bak} — ничего не менялось."
+      exit 1
+    fi
+    if ! mv "${dst}.new" "$dst"; then
+      echo "ОШИБКА: перенос банка не удался — раскатываю прежний сайт."
+      if mv "$bak" "$dst"; then
+        echo "  Откачено на прежний (свой) сайт."
+      else
+        echo "  КРИТИЧНО: откат не удался — прежний сайт лежит в ${bak}; выполни: mv '${bak}' '${dst}'"
+      fi
+      exit 1
+    fi
+    rm -f "$(decoy_user_marker_path)"
+    echo "Банковский шаблон возвращён; ваш сайт сохранён: ${bak}"
+    echo "Проверка: bash $0 healthcheck (блок [6])"
+    exit 0
+  fi
+
+  # --- укладка своего (file/url) ---
+  if ! decoy_user_stage "$src" "$kind"; then
+    decoy_stage_cleanup
+    echo "Текущая заглушка не тронута."
+    exit 1
+  fi
+  if ! decoy_user_validate "$DECOY_STAGE_DIR/content"; then
+    decoy_stage_cleanup
+    echo "Текущая заглушка не тронута."
+    exit 1
+  fi
+  if ! decoy_user_confirm_warn "$DECOY_STAGE_DIR/content"; then
+    decoy_stage_cleanup
+    echo "Отмена. Текущая заглушка не тронута."
+    exit 0
+  fi
+  local irc=0
+  decoy_user_install "$DECOY_STAGE_DIR/content" || irc=$?
+  decoy_stage_cleanup
+  if (( irc != 0 )); then
+    if (( irc == 2 )); then
+      echo "КРИТИЧНО: укладка сорвалась и откат не удался — проверь /var/www/decoy-reality и ${dst}.bak-* вручную."
+    else
+      echo "Текущая заглушка не тронута (откат внутри укладки)."
+    fi
+    exit 1
+  fi
+
+  # Контрольная проба — как hc [6] (аудит В1): через адрес, который слушает
+  # stream-роутер (listen в конфиге), и 443. На мульти-IP нодах исходящий адрес
+  # (get_server_ip) может отличаться от слушающего (--bind-ip, вторичный адрес) —
+  # тогда проба шла бы мимо nginx (аудит В6 r3). Прямой зонд в вхост-мишень отпал
+  # ещё в r2: порт upstream'а — Reality-инбаунд xray с acceptProxyProtocol, curl
+  # без PROXY-заголовка там всегда получает 000.
+  local code sip newest
+  sip=$(grep -oP '^\s*listen\s+\K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(?=:443;)' /etc/nginx/stream-sni-router.conf 2>/dev/null | head -n1 || true)
+  [[ -n "$sip" ]] || sip=$(get_server_ip)
+  if [[ -z "$sip" ]]; then
+    echo "WARN: адрес прослушивания nginx не определён — автопроверка пропущена, откат НЕ выполнялся."
+    echo "      Проверь глазами: https://${REALITY_DOMAIN}/"
+    exit 0
+  fi
+  code=$(curl -sk --noproxy '*' --max-time 8 --resolve "${REALITY_DOMAIN}:443:${sip}" -o /dev/null -w "%{http_code}" "https://${REALITY_DOMAIN}/" 2>/dev/null || echo "000")
+  if [[ "$code" == "200" ]]; then
+    echo "OK: свой decoy уложен и отвечает 200 на https://${REALITY_DOMAIN}/."
+    echo "Снаружи проверь глазами: https://${REALITY_DOMAIN}/"
+  else
+    echo "WARN: проба через 443 дала код ${code} — раскатываю назад на прежнее содержимое."
+    newest=$(ls -1d "${dst}.bak-"* 2>/dev/null | sort | tail -n1 || true)
+    if [[ -n "$newest" ]]; then
+      rm -rf "${dst}.bank-tmp"
+      if mv "$newest" "${dst}.bank-tmp" 2>/dev/null && mv "$dst" "$newest" && mv "${dst}.bank-tmp" "$dst"; then
+        chown -R www-data:www-data "$dst" 2>/dev/null || true
+        # маркер: прежнее содержимое могло быть и банком, и своим сайтом
+        if [[ "$was_user" != "1" ]]; then
+          rm -f "$(decoy_user_marker_path)"
+        else
+          printf 'user\n' > "$(decoy_user_marker_path)"
+        fi
+        echo "Откачено на прежнее содержимое (${dst}); неудачная копия лежит в ${newest} — удали её."
+        echo "Причина, вероятно, не в файлах: проверь, что https://${REALITY_DOMAIN}/ вообще отвечает (bash $0 healthcheck)."
+        exit 1
+      fi
+      echo "КРИТИЧНО: откат не удался — проверь каталог ${dst} и снимки ${dst}.bak-* вручную."
+      exit 1
+    fi
+    echo "Откатить не на что (снимков .bak-* нет) — проверь каталог ${dst} вручную."
+    exit 1
+  fi
+  echo "Проверка: bash $0 healthcheck (блок [6])"
 }
 
 # ================== PANEL-TUNNEL (v0.6.2): доступ к панели через SSH-туннель ==================
@@ -11641,6 +12283,7 @@ menu_list() {
   echo "    8    add-swap       — swap-файл против нехватки памяти"
   echo "    9    remove-swap    — убрать swap-файл, созданный add-swap"
   echo "   14    zero-sni-shield — не отдавать сертификат домена сканерам (голый IP); с 0.8.0 — и декой при Host ≠ SNI; повторный запуск обновляет щит 0.7.8"
+  echo "   15    set-decoy      — свой сайт-заглушка на домене-обложке: HTML-файл или архив по URL; вернуть банк"
   echo "  Резервная копия"
   echo "   10    backup         — зашифрованный архив сервера"
   echo "   11  ⚠ restore        — восстановить архив на новый сервер"
@@ -11672,7 +12315,10 @@ install — установка с нуля
     - только для чистого сервера: на рабочий сервер не запускать;
     - до запуска у двух доменов должны быть A-записи на IP этого сервера;
     - повторный install перегенерирует stream-конфиг без XHTTP: после него снова add-xhttp;
-    - install не включает ufw, пока не определит порт SSH (иначе можно закрыть себе доступ).
+      свой decoy-сайт (set-decoy, v0.8.1+) повторный install сохраняет, банк его не затирает;
+    - install не включает ufw, пока не определит порт SSH (иначе можно закрыть себе доступ);
+    - при подаче ответов через pipe новый вопрос про сайт-заглушку (после «Название
+      подписки», v0.8.1) сдвигает последовательность ответов: пустая строка = банк.
   Откат:      полного отката нет: при сбое установка останавливается с сообщением.
 EOF
     ;;
@@ -11809,8 +12455,40 @@ zero-sni-shield — не светить домен сканерам (антив�
       а не существование домена;
     - мониторинги/боты, ходящие на https://IP без домена, перестанут получать ответ
       (это и есть цель); панель и подписки по домену работают как прежде.
-  Откат:      при сбое автоматически; вручную — удалить
+    Откат:      при сбое автоматически; вручную — удалить
               /etc/nginx/sites-enabled/zero-sni-shield.conf и перезагрузить nginx.
+EOF
+    ;;
+    15) cat <<'EOF'
+set-decoy — свой сайт-заглушка на домене-обложке (decoy №2)
+  Что делает: меняет содержимое сайта, которое видят браузеры и сканеры на домене
+              Reality, не трогая схему (nginx отдаёт только статику). Варианты:
+              свой HTML-файл на сервере, архив .zip/.tar.gz со статикой по URL
+              (прямая ссылка на файл, без ?параметров), вернуть банковский шаблон
+              из снимка. Прежняя заглушка сохраняется рядом (.bak-*); после укладки —
+              контрольная проба, при провале откат. При install то же спрашивается
+              на шаге [7/10] (Enter = банк) и задаётся без вопросов:
+              sudo DECOY_FILE=/root/site.html bash … install
+              или sudo DECOY_URL=https://host/site.zip bash … install.
+  Проверки:   только статика (PHP/скрипты/CMS-файлы и .git/.env — отказ), развёрнутый
+              объём ≤20 МБ и ≤2000 записей (по листингу ДО распаковки), index.html
+              на верхнем уровне, без symlink и hard link; warns (y/N): формы логина
+              (паттерн фишинга), чужие бренды, слова vpn/proxy в тексте.
+  Подводные камни:
+    - правдоподобие оценивает человек, не скрипт: сайт должен соответствовать
+      смыслу домена, выглядеть живым и не иметь форм входа — иначе аналитик
+      заподозрит обложку; банк из 22 нейтральных шаблонов сбалансирован годами,
+      свой декой — ответственность владельца;
+    - формы логина/пароля на домене — почти гарантированная абуза при проверке;
+    - «вернуть банк» работает, если снимок банка сохранился (его делает install
+      и set-decoy автоматически при первой укладке своего сайта); на нодах, где
+      декой был подменён руками до v0.8.1, снимка нет — вернуть банк можно
+      переустановкой (install) или положив файл заново (п.1/2);
+    - свой сайт НЕ входит в backup/restore: при переезде на новую ноду положи
+      его заново (DECOY_FILE/DECOY_URL при install или set-decoy);
+    - 404-страницу своему сайту не подмешиваем: нет /404.html — nginx отдаёт
+      встроенную; robots.txt твой сохраняется, иначе ставится наш (Allow,
+      строка Sitemap — только если sitemap.xml реально есть).
 EOF
     ;;
     *) echo "Нет такого пункта: $1" ;;
@@ -11910,6 +12588,7 @@ cmd_menu() {
       12) menu_run add-bot ;;
       13) menu_card 13; menu_confirm && menu_run remove-bot ;;
       14) menu_card 14; menu_run zero-sni-shield ;;
+      15) menu_card 15; menu_run set-decoy ;;
       *)  echo "Нет такого пункта: ${ch}"; sleep 1 ;;
     esac
   done
@@ -11974,6 +12653,9 @@ case "${1:-install}" in
     ;;
   zero-sni-shield|zsn)
     cmd_zero_sni_shield
+    ;;
+  set-decoy|decoy)
+    cmd_set_decoy
     ;;
   conntrack-guard|conntrack)
     cmd_conntrack_guard
@@ -12049,6 +12731,9 @@ case "${1:-install}" in
     echo "  sudo bash $0 zero-sni-shield — запретить отдавать сертификат домена на пустой/чужой SNI"
     echo "                               (антивскрытие домена сканерами; Reality-only, nginx >= 1.19.4;"
     echo "                                с 0.8.0 — и декой при Host ≠ SNI; повторный запуск обновляет щит 0.7.8)"
+    echo "  sudo bash $0 set-decoy     — свой сайт-заглушка на домене-обложке (HTML-файл или архив по URL;"
+    echo "                               вернуть банк; проверки статики, бэкап прежнего, контрольная проба, откат)."
+    echo "                               При install то же задаётся вопросом или env DECOY_FILE=/ DECOY_URL="
     echo "  sudo bash $0 conntrack-guard — поднять таблицу conntrack (защита от флуда; только параметры ядра)"
     echo "  sudo bash $0 backup        — зашифрованный архив сервера (клиенты, инбаунды, настройки, конфиги; --with-certs"
     echo "                               кладёт и сертификаты); перенос: A-записи -> install -> restore"

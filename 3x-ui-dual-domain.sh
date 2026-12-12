@@ -1288,6 +1288,56 @@
 #   у старого и нового формата щита одинаковое).
 #   Панельный vhost 8443 и порт 80 не затронуты и раньше.
 #
+# v0.8.3 (09.12, доп. 12.12): четыре правки (П2, П3, П5, П6) — очередь из
+#   живых кейсов недели. Итоговый состав утверждён владельцем 12.12.
+#   П2. Формы входа исключены из выдачи для домена-обложки Reality (decoy №2):
+#       пустая форма входа на голом домене — паттерн №1 фишинга для abuse-
+#       сканеров/проверяющих (полемика в ТГ-группе 04.12). Банк — 22 шаблона:
+#       template_01..12 — контент-страницы, template_13..22 — десять логин-
+#       страниц (render_login_page; type="password" во всём банке только там).
+#       Decoy №2 теперь берёт ТОЛЬКО контент-шаблоны (hash2 % 12, guard
+#       несовпадения с idx1 прежний); decoy №1 (панельный фасад) остаётся на
+#       полном банке — там «войти» уместно. Детерминизм сохранён,
+#       TEMPLATE_COUNT=22 не меняется: банк цел, снимок банка (В4) и 404
+#       используют тот же idx2. (r1-вариант со сдвигом индекса 4 исключал не
+#       тот шаблон — переписано по аудиту r4 В1.)
+#   П3. Q1 (консенсус zcode+аудитора 0.8.2): install при ЯВНОМ
+#       XUI_ENABLE_FAIL2BAN=true стирает записанный до-0.8.2 автоматический
+#       отказ (XUI_ENABLE_FAIL2BAN=false) из env-файла панели ДО запуска
+#       установщика — с бэкапом. Лечит серверы lucx.385+, поставленные
+#       старым скриптом, одним повторным install (записанный отказ по
+#       дизайну апстрима сильнее окружения). Явное false владельца НЕ
+#       трогается — только true стирает. (Доп. по аудиту r4: К1 — гейт с
+#       «:-» под set -u, иначе дефолтный install без переменной падал бы;
+#       М3 — значение в кавычках тоже ловится.)
+#   П5. Certbot: ОДИН механизм продления + хук в renewal-hooks/deploy/
+#       (мина 09.12: cron-строка И systemd-timer certbot.timer работали
+#       одновременно; продление запустил таймер, deploy-hook из cron не
+#       отработал → серты без reload, hc FAIL «диск ≠ отдаётся»). Install
+#       теперь: (а) хук-скрипт в /etc/letsencrypt/renewal-hooks/deploy/
+#       (срабатывает при ЛЮБОМ пути продления); (б) НЕ ставит свою cron-
+#       строку, если активен certbot.timer (таймер пакета — единственный
+#       механизм); (в) если таймера нет — cron-строка как раньше (хук
+#       покрывает оба). Доп. 12.12: укладка хука вынесена в функцию
+#       lucx_certbot_deploy_hook() и зовётся из КАЖДОЙ certbot-точки:
+#       install-финал (hy2 ставится прямой функцией create_hy2_inbound,
+#       МИМО cmd_add_hy2 — только вызов в финале гарантирует хук при
+#       свежей установке; вскрыто живым прогоном r2 12.12), add-hy2
+#       (ретрофит) и add-xhttp (сервер, поставленный до 0.8.3, получает
+#       хук при добавлении XHTTP — мина «таймер продлил без reload»
+#       деактивируется для ВСЕХ сертов, не только нового). Живые ноды —
+#       разовая доукладка хука, по добру. Доп. по аудиту r4: Ж1 — hc-проверка
+#       reload'а по фактическому пути: активный таймер БЕЗ хука = FAIL
+#       (вооружённая мина, видна в боте; до доукладки на живых нодах это
+#       ожидаемое состояние), cron-only с deploy-hook в строке = ok молча;
+#       М2 — таймер в hc проверяется через is-active (enabled, но
+#       остановленный вручную не продлит).
+#   П6. healthcheck [13]: INFO с адресами системного DNS-резолвера (кейс
+#       «Серверный DNS-резолвер +10%» аудита маскировки: хостер выдаёт
+#       RU-DNS, Xray резолвит через системный резолвер). Только адреса,
+#       без гео-проверок и без FAIL. (Доп. r4 М1: stub 127.0.0.53 не
+#       показывается как резолвер — это не апстрим.)
+#   Новых интерактивных вопросов нет — pipe-последовательности не сдвигаются.
 # v0.8.2 (03.12, СРОЧНО): свежие установки на lucx.385+ оставались БЕЗ fail2ban.
 #   С мажора 3.12.0 (lucx.385, 02.12) установщик панели сделал IP Limit/fail2ban
 #   opt-out: вопрос «Install Fail2ban and enable IP Limit?» задаётся только в
@@ -1363,7 +1413,7 @@
 #   Затронут только decoy №2 (домен-обложка Reality): decoy №1 (домен
 #   панели) остаётся из банка. Zero-SNI Shield ссылается на тот же каталог
 #   root — юзер-дкой пользуются и зонды Host≠SNI, менять щит не нужно.
-VERSION="0.8.2"
+VERSION="0.8.3"
 AWG_REBOOT_FLAG="/etc/x-ui/.awg-reboot-needed"
 
 # CLAUDE-FIX-v203: GITHUB_TOKEN больше не нужен.
@@ -2086,6 +2136,31 @@ SQL
   return 0
 }
 
+# v0.8.3 (П5): certbot — ОДИН механизм продления + универсальный хук.
+# Мина 09.12: cron-строка И certbot.timer (собственный таймер пакета)
+# работали одновременно; продление запустил таймер, а deploy-hook был
+# только в cron-строке → серты продлились без reload (hc FAIL «диск ≠
+# отдаётся»). Хук в renewal-hooks/deploy/ срабатывает при ЛЮБОМ пути
+# продления (cron/таймер/ручной renew). Идемпотентен (файл есть — молчит);
+# зовётся из КАЖДОЙ certbot-выдачи: install (через add-hy2) и add-xhttp
+# (живой кейс 12.12: сервер, поставленный 0.8.2, + add-xhttp из r2 —
+# третий серт выдан, а мина первых двух осталась бы вооружённой).
+lucx_certbot_deploy_hook() {
+  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+  if [[ ! -f /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh ]]; then
+    cat > /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh <<'HOOK'
+#!/bin/bash
+# lucx (v0.8.3): после любого продления сертификата — подхватить свежие
+# серты (nginx reload + restart xray-хоста панели). Вызывается certbot
+# при ЛЮБОМ способе продления: cron, systemd-timer, ручной certbot renew.
+systemctl reload nginx 2>/dev/null || true
+systemctl restart x-ui 2>/dev/null || true
+HOOK
+    chmod 755 /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh 2>/dev/null || true
+    echo "certbot: deploy-хук установлен (/etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh)"
+  fi
+}
+
 # ================== РЕЖИМ: ADD-HY2 (ретрофит на существующий сервер) ==================
 # v0.3.1: cmd_install валиден только для чистого сервера (preflight-проверки
 # портов упрутся в уже работающую схему). Этот режим добавляет hy2 на сервер
@@ -2157,6 +2232,9 @@ cmd_add_hy2() {
   create_hy2_inbound || exit 1
   fi   # hy2_exists
 
+  # v0.8.3 (П5): certbot — ОДИН механизм продления + универсальный хук.
+  # Укладка хука — в lucx_certbot_deploy_hook() (общая для всех certbot-путей).
+  lucx_certbot_deploy_hook
   # v0.6.5: add-hy2 не открывал 443/udp в ufw (рассчитывал на правило от прежней схемы); без правила hy2 молча недоступен
   local hy2_ufw=""
   command -v ufw >/dev/null 2>&1 && hy2_ufw=$(ufw status 2>/dev/null || true)
@@ -2164,8 +2242,13 @@ cmd_add_hy2() {
     if ufw allow 443/udp >/dev/null 2>&1; then echo "ufw: 443/udp открыт"; else echo "WARN: не удалось открыть 443/udp в ufw — открой вручную: ufw allow 443/udp"; fi
   fi
 
-  # deploy-hook cron: xray читает серты при старте, нужен restart после renew
-  if ! crontab -l 2>/dev/null | grep 'certbot renew' | grep -q 'restart x-ui'; then
+  # deploy-hook: v0.8.3 (П5) — хук уже положен в renewal-hooks/deploy/
+  # (выше по установке), cron-строка ставится ТОЛЬКО если нет certbot.timer
+  # (механизм продления должен быть один; таймер пакета — привилегированный).
+  # v0.3.7-урок сохранён: '|| true' после grep ОБЯЗАТЕЛЕН (см. ниже).
+  if systemctl is-enabled --quiet certbot.timer 2>/dev/null; then
+    echo "certbot.timer активен — продление ведёт systemd-таймер; cron-строку не ставлю (механизм один, хук в renewal-hooks/deploy/)"
+  elif ! crontab -l 2>/dev/null | grep 'certbot renew' | grep -q 'restart x-ui'; then
     # v0.3.7: '|| true' после grep ОБЯЗАТЕЛЕН. grep -v — ПОСЛЕДНИЙ элемент
     # внутреннего пайпа, его провал (нет crontab у root / все строки были
     # certbot-овыми) НЕ подавляется правилом «не-последние элементы пайпа»
@@ -4989,6 +5072,28 @@ cmd_install() {
   # (XUI_ENABLE_FAIL2BAN=false) не трогаем; на тегах до .385 переменная —
   # прежний opt-out guard установщика: задана и не true → пропуск, true →
   # ставится, как раньше (аудит М1).
+  # v0.8.3 (П3, Q1 из 0.8.2): при ЯВНОМ true — стереть записанный до-0.8.2
+  # автоматический отказ (false) из env-файла панели, с бэкапом. Апстрим
+  # читает env-файл ПОСЛЕ окружения: записанный false сильнее предсева, и
+  # серверы .385+ (поставленные старым скриптом) оставались без fail2ban
+  # навсегда. Явное false владельца сюда не заходит вовсе (гейт ниже).
+  # (аудит r4, К1): гейт с «:-» — set -u, иначе дефолтный install без
+  # переменной в окружении падал «unbound variable» ДО скачивания панели.
+  # (аудит r4, М3): значение в кавычках тоже ловим («="false"»).
+  if [[ "${XUI_ENABLE_FAIL2BAN:-}" == "true" ]]; then
+    local f3 b3 ts3
+    for f3 in /etc/default/x-ui /etc/conf.d/x-ui /etc/sysconfig/x-ui; do
+      if [[ -f "$f3" ]] && grep -qE '^[[:space:]]*(export[[:space:]]+)?XUI_ENABLE_FAIL2BAN=["'"'"']?false["'"'"']?([[:space:]]|$)' "$f3"; then
+        ts3=$(date +%Y%m%d-%H%M%S)
+        b3="${f3}.lucx-bak-${ts3}"
+        if cp -p "$f3" "$b3" && sed -i -E '/^[[:space:]]*(export[[:space:]]+)?XUI_ENABLE_FAIL2BAN=["'"'"']?false["'"'"']?([[:space:]]|$)/d' "$f3"; then
+          echo "  П3: устаревший отказ удалён из ${f3} (бэкап: ${b3}) — fail2ban теперь включится"
+        else
+          echo "  WARN П3: не удалось обновить ${f3} — записанный отказ может перекрыть; проверь после установки"
+        fi
+      fi
+    done
+  fi
   export XUI_ENABLE_FAIL2BAN="${XUI_ENABLE_FAIL2BAN:-true}"
 
   LUCX_INSTALL_TMP=$(mktemp)
@@ -5251,6 +5356,11 @@ EOF
   systemctl restart nginx
   systemctl enable nginx
 
+  # v0.8.3 (П5): хук — ДО первой выдачи сертов (certbot.timer пакета уже
+  # активен с [1/10]): даже оборванный между [6/10] и финалом install
+  # оставляет сервер с хуком. Функция идемпотентна — финальный вызов
+  # рядом с cron-гейтом молча пропустит уже положенный хук.
+  lucx_certbot_deploy_hook
   certbot_ok=1
   for d in "$DOMAIN" "$REALITY_DOMAIN"; do
     if ! certbot certonly --webroot -w "$WEBROOT" -d "$d" \
@@ -6848,8 +6958,17 @@ EOF40422
   hash1=$(printf '%s' "$DOMAIN" | cksum | cut -d' ' -f1)
   idx1=$(( hash1 % TEMPLATE_COUNT ))
   hash2=$(printf '%s' "$REALITY_DOMAIN" | cksum | cut -d' ' -f1)
-  idx2=$(( hash2 % TEMPLATE_COUNT ))
-  [[ "$idx2" == "$idx1" ]] && idx2=$(( (idx2 + 1) % TEMPLATE_COUNT ))
+  # v0.8.3 (П2, переписано по аудиту r4 В1): банк — 22 шаблона: template_01..12
+  # контент-страницы, template_13..22 — ДЕСЯТЬ логин-страниц (render_login_page,
+  # форма username+password; type="password" во всём банке ровно там). Форма
+  # входа на голом домене — паттерн фишинга для abuse-сканеров, поэтому decoy
+  # №2 (домен-обложка Reality) берёт ТОЛЬКО контент-шаблоны (0..11); decoy №1
+  # (панельный фасад, idx1) остаётся на полном банке — там «войти» уместно.
+  # Детерминизм сохранён (хеш домена), guard несовпадения тот же; при idx1>=12
+  # коллизия невозможна по построению. TEMPLATE_COUNT=22 не меняется: банк
+  # цел, снимок банка (В4) и 404 используют тот же idx2.
+  idx2=$(( hash2 % 12 ))
+  [[ "$idx2" == "$idx1" ]] && idx2=$(( (idx2 + 1) % 12 ))
 
   run_template "$((idx1 + 1))" > "${DECOY_ROOT_1}/index.html"
   # v0.8.1 (аудит В4): повторный install не затирает свой decoy банка молча —
@@ -7422,14 +7541,25 @@ EOF
   INSTALL_SUCCESS=1
 
   # v0.3.1: deploy-hook перезапускает и x-ui: xray читает сертификаты
-  # при старте, без рестарта hy2 отдал бы протухший серт через ~90 дней.
+  # при старте, без рестарта hy2 отдавал бы протухший серт через ~90 дней.
+  # v0.8.3 (П5): единственный механизм продления. Хук кладём прямо здесь:
+  # install зовёт create_hy2_inbound() напрямую, МИМО cmd_add_hy2 — потому
+  # только вызов здесь гарантирует хук при свежей установке (живой прогон
+  # r2 12.12 вскрыл: add-xhttp клал бы хук, а install — нет).
+  # certbot.timer (таймер пакета) активен → cron-строку НЕ ставим вовсе;
+  # нет таймера → cron-строка как раньше.
+  lucx_certbot_deploy_hook
   # v0.3.7: '|| true' после grep -v — он ПОСЛЕДНИЙ элемент внутреннего
   # пайпа, его провал на пустом crontab НЕ подавляется (детали в changelog
   # v0.3.7 п.1): без этого install на свежем сервере падал с exit 1 на этой
   # строке ПОСЛЕ всего финального вывода, а строка renew в cron не попадала
   # (и при повторном запуске стиралась).
-  ( crontab -l 2>/dev/null | grep -v 'certbot renew' || true ; \
-    echo "0 0 * * * certbot renew --quiet --deploy-hook 'systemctl reload nginx && systemctl restart x-ui'" ) | crontab -
+  if systemctl is-enabled --quiet certbot.timer 2>/dev/null; then
+    echo "certbot.timer активен — продление ведёт systemd-таймер; cron-строка не ставится (хук в renewal-hooks/deploy/)"
+  else
+    ( crontab -l 2>/dev/null | grep -v 'certbot renew' || true ; \
+      echo "0 0 * * * certbot renew --quiet --deploy-hook 'systemctl reload nginx && systemctl restart x-ui'" ) | crontab -
+  fi
 
 
   rm -rf "$REVIEW_DIR"
@@ -7979,10 +8109,36 @@ cmd_healthcheck() {
   # v0.3.7: на серверах, установленных до этого релиза, строка certbot renew
   # могла НЕ попасть в crontab (crontab-баг, changelog v0.3.7 п.1) — серты
   # тогда истекут через ~90 дней после установки, молча.
-  if crontab -l 2>/dev/null | grep -q 'certbot renew'; then
-    check "cron: строка certbot renew присутствует" ok
+  # v0.8.3 (П5): механизмов продления может быть два — cron-строка ИЛИ
+  # systemd certbot.timer (с 0.8.3 install при живом таймере cron не ставит).
+  # FAIL — только если НЕТ ни одного.
+  local cert_mech=""
+  if crontab -l 2>/dev/null | grep -q 'certbot renew'; then cert_mech="cron"; fi
+  # v0.8.3 (П5, аудит r4 М2): в hc таймер важен как РАБОТАЮЩИЙ процесс —
+  # is-active (enabled, но вручную остановленный не продлит); в install/
+  # add-hy2 гейтах остаётся is-enabled (там важна конфигурация на будущее).
+  if systemctl is-active --quiet certbot.timer 2>/dev/null; then
+    cert_mech="${cert_mech:+${cert_mech}+}systemd-timer"
+  fi
+  if [[ -n "$cert_mech" ]]; then
+    check "продление сертов: ${cert_mech}" ok
+    # v0.8.3 (П5, аудит r4 Ж1): проверка reload'а — по фактическому пути.
+    # Файловый хук закрывает ВСЕ пути. Активный таймер БЕЗ хука — вооружённая
+    # мина 09.12 (таймер может продлить первым, reload не случится — как на
+    # no9): FAIL, чтобы состояние было видно в боте (WARN в «Итого» не идёт).
+    # cron-only с --deploy-hook в строке — reload обеспечен, молчим (раньше
+    # здесь был ложный WARN). Ни хука, ни deploy-hook в cron — WARN с рецептом.
+    if [[ -f /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh ]]; then
+      check "certbot deploy-хук: /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" ok
+    elif systemctl is-active --quiet certbot.timer 2>/dev/null; then
+      check "certbot deploy-хук НЕ найден при активном certbot.timer — продление таймером пройдёт БЕЗ reload сертов (мина 09.12). Положи /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" fail
+    elif crontab -l 2>/dev/null | grep 'certbot renew' | grep -q -- '--deploy-hook'; then
+      check "certbot deploy: reload обеспечен cron-строкой (deploy-hook в ней); файловый хук не обязателен" ok
+    else
+      check "certbot deploy-хук НЕ найден — продление может пройти без reload сертов. Положи /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" warn
+    fi
   else
-    check "cron: строки certbot renew НЕТ — серты не будут продлеваться. Добавь в crontab: 0 0 * * * certbot renew --quiet --deploy-hook 'systemctl reload nginx && systemctl restart x-ui'" fail
+    check "продление сертов НЕ настроено: ни cron, ни certbot.timer. Добавь: 0 0 * * * certbot renew --quiet --deploy-hook 'systemctl reload nginx && systemctl restart x-ui'" fail
   fi
 
   # v0.3.8: сверка «диск vs отдаётся» — единственный детектор сценария
@@ -8651,6 +8807,23 @@ cmd_healthcheck() {
     check "БД панели: SQLite" ok
   else
     check "БД панели: $res_db13 — скрипт поддерживает только SQLite (бэкапы/hy2-инбаунд лягут)" fail
+  fi
+  # v0.8.3 (П6): системный DNS-резолвер — наблюдаемость (кейс аудита
+  # маскировки: «Серверный DNS-резолвер +10%» — хостер выдаёт RU-DNS, а
+  # Xray резолвит домены через системный резолвер). INFO-строка в идиоме
+  # [14], не check: адреса без гео-проверок и без влияния на «Итого» —
+  # владелец видит и решает сам (рецепт netplan — в ТГ-разборе, не в hc).
+  local sys_dns=""
+  if command -v resolvectl >/dev/null 2>&1; then
+    sys_dns=$(resolvectl status 2>/dev/null | grep -iE '^\s*DNS Servers' | head -3 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -u | tr '\n' ' ' || true)
+  fi
+  # (аудит r4, М1): 127.0.0.53 — это stub systemd-resolved, а не апстрим:
+  # показывать его как «резолвер» бесполезно и вводит в заблуждение.
+  [[ -z "$sys_dns" ]] && sys_dns=$(grep -h '^nameserver' /etc/resolv.conf 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | grep -v '^127\.0\.0\.53$' | sort -u | tr '\n' ' ' || true)
+  if [[ -n "$sys_dns" ]]; then
+    echo "    [INFO] системный DNS-резолвер: ${sys_dns}(через него Xray резолвит домены; RU-адрес хостера — минус в аудите маскировки)"
+  else
+    echo "    [INFO] системный DNS-резолвер: не определён (resolvectl недоступен; stub 127.0.0.53 пропущен — апстримы: resolvectl status)"
   fi
   # v0.5.0: подвисания диска ВМ (дают «database is locked» в панели).
   # PSI full avg300 — доля времени, когда ВСЕ задачи ждали диск; WARN, не FAIL.
@@ -11343,6 +11516,11 @@ EOF
     exit 1
   fi
   # 2) сертификат (отдельный, автопродление certbot + reload nginx)
+  # v0.8.3 (П5): add-xhttp — certbot-выдача, значит и универсальный хук наш:
+  # на серверах, поставленных до 0.8.3, add-xhttp был бы единственным путём,
+  # который вообще трогает certbot после install — хук деактивирует мину
+  # «таймер продлил без reload» для ВСЕХ сертов сервера, не только xyz.
+  lucx_certbot_deploy_hook
   have_cert=0
   [[ -s "/etc/letsencrypt/live/${xdom}/fullchain.pem" ]] && have_cert=1
   if [[ "$have_cert" == "0" ]]; then

@@ -1337,6 +1337,55 @@
 #       RU-DNS, Xray резолвит через системный резолвер). Только адреса,
 #       без гео-проверок и без FAIL. (Доп. r4 М1: stub 127.0.0.53 не
 #       показывается как резолвер — это не апстрим.)
+#
+# v0.8.4 (14.12): очередь из живых пользовательских кейсов (чат 14.12:
+#   вопрос пользователя — «откуда брать lucx-reload.sh?»; кейс пользователя —
+#   rebind-ip на мульти-IP сервере). Состав утверждён владельцем («собирай
+#   0.8.4»), с учётом решения владельца: у клиентов бывают серверы с двумя
+#   IP — «входящий ≠ исходящий» для них штатная норма, а не тревога.
+#   П0. Deploy-хук — самообслуживание: новая команда `deploy-hook` кладёт
+#       /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh (идемпотентная
+#       lucx_certbot_deploy_hook из 0.8.3) без побочек. healthcheck при
+#       отсутствии хука теперь отправляет к этой команде, а не «положи
+#       вручную» (пост релиза 0.8.3 и hc не давали ни содержимого, ни
+#       команды — живой вопрос пользователя).
+#   ПА. rebind-ip: после смены — ОТЧЁТ О РОЛЯХ адресов (вход listen/DNS vs
+#       выход src маршрута). «Вход ≠ выход» — НЕ тревога: для двух-IP
+#       развязки это штатно; инструкция по переводу в primary печатается
+#       только при расхождении (см. ПВ).
+#   ПБ. rebind-ip: явный целевой IP аргументом (`rebind-ip A.B.C.D`, в
+#       стиле --bind-ip install'а) + распознавание сценария «DNS уже →
+#       новый IP, новый назначен алиасом, старый ещё primary» (живой кейс 14.12):
+#       автодетект исходящего на такой машине возвращает СТАРЫЙ адрес.
+#       Если ВСЕ домены смотрят на один IP, он назначен интерфейсу и ≠
+#       автодетекту — интерактивный вопрос с явным выбором (1/2/свой IP);
+#       при --yes/--detach (или не-tty) — СТОП с требованием указать IP
+#       аргументом. Закрывает footgun: до 0.8.4 повторный запуск rebind-ip
+#       на такой машине молча откатывал listen на старый IP (ломал вход
+#       при DNS → новый).
+#   ПВ. При расхождении вход/выход — печать готовых команд перевода нового
+#       IP в primary: netplan try (Ubuntu) и/или ifupdown (бэкап interfaces,
+#       ifreload -a / restart networking из консоли). Автоправка конфига
+#       сети НЕ выполняется (риск обрыва SSH).
+#   ПГ. rebind-ip --detach: SSH-независимый запуск (setsid+nohup, лог
+#       /root/rebind-ip-<дата>.log; живой кейс: обрыв SSH-сессии пользователя посреди
+#       прогона вызвал штатный HUP-автооткат L4). В detached-процессе
+#       HUP-трап отключён, автооткат по реальному сбою сохранён; целевой IP
+#       обязателен аргументом (вопросы в фоне невозможны).
+#   ПД. Мульти-IP (решение владельца 14.12): rebind-ip по-прежнему трогает
+#       ТОЛЬКО listen-строку — второй адрес сервера не затрагивается. Если в
+#       Исходящих xray задан sendThrough — каждый такой адрес печатается
+#       ролью; sendThrough на НЕназначенный интерфейсу IP = WARN (исходящий
+#       xray сломан до правки Исходящих в панели). Xray-конфиг скрипт не
+#       правит (панельная территория).
+#   Доп. по аудиту r1 (независимый аудит, 0К/0В/1Ж/4М): Ж1 — changelog
+#       обезличен (публичный репозиторий — без имён пользователей); М1 —
+#       sendThrough 0.0.0.0 (валидное в xray «без явной привязки») не даёт
+#       ложный WARN; М2 — из detach-сообщения убран pid (печатался pid
+#       setsid, уже завершённый); М3 — HUP-трап отключается только при
+#       фактическом detached-контексте (stdin не tty): случайный env-флаг
+#       не оставит интерактивный запуск без автоотката L4; М4 — mkdir/запись
+#       хука с дружелюбной ошибкой вместо сырого set -e.
 #   Новых интерактивных вопросов нет — pipe-последовательности не сдвигаются.
 # v0.8.2 (03.12, СРОЧНО): свежие установки на lucx.385+ оставались БЕЗ fail2ban.
 #   С мажора 3.12.0 (lucx.385, 02.12) установщик панели сделал IP Limit/fail2ban
@@ -1413,7 +1462,7 @@
 #   Затронут только decoy №2 (домен-обложка Reality): decoy №1 (домен
 #   панели) остаётся из банка. Zero-SNI Shield ссылается на тот же каталог
 #   root — юзер-дкой пользуются и зонды Host≠SNI, менять щит не нужно.
-VERSION="0.8.3"
+VERSION="0.8.4"
 AWG_REBOOT_FLAG="/etc/x-ui/.awg-reboot-needed"
 
 # CLAUDE-FIX-v203: GITHUB_TOKEN больше не нужен.
@@ -2146,9 +2195,14 @@ SQL
 # (живой кейс 12.12: сервер, поставленный 0.8.2, + add-xhttp из r2 —
 # третий серт выдан, а мина первых двух осталась бы вооружённой).
 lucx_certbot_deploy_hook() {
-  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+  # (аудит r1 М4): при недоступной /etc/letsencrypt — дружелюбная ошибка,
+  # а не сырой mkdir/redirection error под set -e
+  if ! mkdir -p /etc/letsencrypt/renewal-hooks/deploy 2>/dev/null; then
+    echo "ОШИБКА: не удалось создать /etc/letsencrypt/renewal-hooks/deploy — проверь права."
+    return 1
+  fi
   if [[ ! -f /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh ]]; then
-    cat > /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh <<'HOOK'
+    if cat > /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh <<'HOOK'
 #!/bin/bash
 # lucx (v0.8.3): после любого продления сертификата — подхватить свежие
 # серты (nginx reload + restart xray-хоста панели). Вызывается certbot
@@ -2156,8 +2210,32 @@ lucx_certbot_deploy_hook() {
 systemctl reload nginx 2>/dev/null || true
 systemctl restart x-ui 2>/dev/null || true
 HOOK
-    chmod 755 /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh 2>/dev/null || true
-    echo "certbot: deploy-хук установлен (/etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh)"
+    then
+      chmod 755 /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh 2>/dev/null || true
+      echo "certbot: deploy-хук установлен (/etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh)"
+    else
+      echo "ОШИБКА: не удалось записать /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh — проверь права."
+      return 1
+    fi
+  fi
+}
+
+# v0.8.4 (П0, вопрос пользователя 14.12): самообслуживание хука для серверов,
+# поставленных до 0.8.3 — без побочек (install/add-hy2/add-xhttp для этого
+# избыточны: создают инбаунды). Идемпотентно; healthcheck отправляет сюда.
+cmd_deploy_hook() {
+  if [[ $EUID -ne 0 ]]; then
+    echo "Запусти от root: sudo bash $0 deploy-hook"
+    exit 1
+  fi
+  lucx_certbot_deploy_hook
+  if [[ -f /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh ]]; then
+    echo "OK: deploy-хук на месте (/etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh)."
+    echo "    Сработает при любом продлении сертификата: cron, systemd-timer, ручной certbot renew."
+    echo "    Контроль: bash $0 healthcheck (проверка продления сертов должна быть зелёной)."
+  else
+    echo "ОШИБКА: хук не появился — проверь права на /etc/letsencrypt/renewal-hooks/deploy/."
+    exit 1
   fi
 }
 
@@ -8131,11 +8209,11 @@ cmd_healthcheck() {
     if [[ -f /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh ]]; then
       check "certbot deploy-хук: /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" ok
     elif systemctl is-active --quiet certbot.timer 2>/dev/null; then
-      check "certbot deploy-хук НЕ найден при активном certbot.timer — продление таймером пройдёт БЕЗ reload сертов (мина 09.12). Положи /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" fail
+      check "certbot deploy-хук НЕ найден при активном certbot.timer — продление таймером пройдёт БЕЗ reload сертов (мина 09.12). Положи: sudo bash $0 deploy-hook" fail
     elif crontab -l 2>/dev/null | grep 'certbot renew' | grep -q -- '--deploy-hook'; then
       check "certbot deploy: reload обеспечен cron-строкой (deploy-hook в ней); файловый хук не обязателен" ok
     else
-      check "certbot deploy-хук НЕ найден — продление может пройти без reload сертов. Положи /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh" warn
+      check "certbot deploy-хук НЕ найден — продление может пройти без reload сертов. Положи: sudo bash $0 deploy-hook" warn
     fi
   else
     check "продление сертов НЕ настроено: ни cron, ни certbot.timer. Добавь: 0 0 * * * certbot renew --quiet --deploy-hook 'systemctl reload nginx && systemctl restart x-ui'" fail
@@ -9053,6 +9131,51 @@ cmd_rebind_ip() {
     echo "Запусти от root: sudo bash $0 rebind-ip"
     exit 1
   fi
+  # v0.8.4 (ПБ/ПГ): разбор аргументов — явный целевой IP (в стиле --bind-ip
+  # install'а), --detach (SSH-независимый запуск), --yes (без вопросов).
+  local RB_TARGET="" RB_DETACH=0 RB_YES=0 rb_a
+  while [[ $# -gt 0 ]]; do
+    rb_a="$1"; shift
+    case "$rb_a" in
+      --detach) RB_DETACH=1 ;;
+      --yes|-y) RB_YES=1 ;;
+      --help|-h)
+        echo "Использование: sudo bash $0 rebind-ip [A.B.C.D] [--detach] [--yes]"
+        echo "  A.B.C.D  — целевой IP явно (рекомендуется на мульти-IP серверах:"
+        echo "             автодетект берёт ИСХОДЯЩИЙ адрес, который может быть старым)"
+        echo "  --detach — фоновый запуск без привязки к SSH-сессии (лог"
+        echo "             /root/rebind-ip-<дата>.log; целевой IP обязателен аргументом)"
+        echo "  --yes    — без интерактивных вопросов (при расхождении автодетекта с DNS — СТОП)"
+        return 0 ;;
+      -*)
+        echo "Неизвестный флаг: $rb_a"
+        echo "Использование: sudo bash $0 rebind-ip [A.B.C.D] [--detach] [--yes]"
+        exit 1 ;;
+      *)
+        if [[ -z "$RB_TARGET" ]]; then RB_TARGET="$rb_a"
+        else echo "ОШИБКА: лишний аргумент '${rb_a}'. Использование: sudo bash $0 rebind-ip [A.B.C.D] [--detach] [--yes]"; exit 1
+        fi ;;
+    esac
+  done
+
+  # v0.8.4 (ПГ): detached-режим — перезапуск себя под setsid с логом (живой кейс:
+  # обрыв SSH посреди прогона вызвал штатный HUP-автооткат). В detached-процессе
+  # HUP-трап отключён (см. ниже), автооткат по реальному сбою сохраняется.
+  if [[ "$RB_DETACH" == "1" && "${LUCX_REBIND_DETACHED:-0}" != "1" ]]; then
+    if [[ -z "$RB_TARGET" ]]; then
+      echo "ОШИБКА: в режиме --detach целевой IP обязателен аргументом: sudo bash $0 rebind-ip A.B.C.D --detach"
+      exit 1
+    fi
+    local rb_log="/root/rebind-ip-$(date +%Y%m%d-%H%M%S).log"
+    LUCX_REBIND_DETACHED=1 setsid nohup bash "$0" rebind-ip "$RB_TARGET" --yes >"$rb_log" 2>&1 </dev/null &
+    # (аудит r1 М2): pid не печатаем — $! здесь pid setsid, который уже завершился;
+    # контроль хода — по логу, остановка — по маске командной строки.
+    echo "rebind-ip ушёл в фон, лог: ${rb_log}"
+    echo "Смотреть ход: tail -f ${rb_log}"
+    echo "Остановить:   pkill -f 'rebind-ip ${RB_TARGET}'"
+    return 0
+  fi
+
   lucx_scheme_lock "rebind-ip"
   read_domains
   if [[ -z "${DOMAIN:-}" ]]; then
@@ -9060,9 +9183,17 @@ cmd_rebind_ip() {
     exit 1
   fi
 
-  SERVER_IP=$(get_server_ip)
-  if [[ -z "$SERVER_IP" ]]; then
-    read -rp "Введи публичный IPv4 сервера вручную: " SERVER_IP
+  # v0.8.4 (ПБ): явный целевой IP приоритетнее автодетекта; автодетект
+  # (get_server_ip) — это ИСХОДЯЩИЙ адрес, на мульти-IP он может быть старым.
+  local RB_AUTO=""
+  RB_AUTO=$(get_server_ip)
+  if [[ -n "$RB_TARGET" ]]; then
+    SERVER_IP="$RB_TARGET"
+  else
+    SERVER_IP="$RB_AUTO"
+    if [[ -z "$SERVER_IP" ]]; then
+      read -rp "Введи публичный IPv4 сервера вручную: " SERVER_IP
+    fi
   fi
   if [[ -z "$SERVER_IP" ]]; then
     echo "ОШИБКА: не удалось определить публичный IP."
@@ -9072,6 +9203,43 @@ cmd_rebind_ip() {
     echo "ОШИБКА: '${SERVER_IP}' — не IPv4-адрес. Ничего не изменено."
     exit 1
   fi
+
+  # v0.8.4 (ПБ): сценарий «DNS уже → новый IP, новый назначен (алиасом), старый
+  # ещё primary» (живой кейс 14.12). Если ВСЕ домены смотрят на один IP, он
+  # назначен интерфейсу и ≠ автодетекту — молча доверять автодетекту нельзя.
+  # Footgun до 0.8.4: повторный запуск rebind-ip на такой машине откатывал
+  # listen на старый адрес и ломал вход (DNS → новый).
+  local rb_xh rb_d rb_a_rec rb_dns_ip="" rb_pick
+  rb_xh=$(xhttp_domain_cfg 2>/dev/null || true)
+  for rb_d in "$DOMAIN" "${REALITY_DOMAIN:-$DOMAIN}" ${rb_xh:+"$rb_xh"}; do
+    rb_a_rec=$(dig +short A "$rb_d" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+    if [[ -z "$rb_a_rec" ]]; then rb_dns_ip=""; break; fi
+    if [[ -z "$rb_dns_ip" ]]; then rb_dns_ip="$rb_a_rec"
+    elif [[ "$rb_dns_ip" != "$rb_a_rec" ]]; then rb_dns_ip=""; break; fi
+  done
+  if [[ -z "$RB_TARGET" && -n "$RB_AUTO" && -n "$rb_dns_ip" && "$rb_dns_ip" != "$RB_AUTO" ]] \
+     && command -v ip >/dev/null 2>&1 && grep -qwF "$rb_dns_ip" <<<"$(ip -4 -o addr show 2>/dev/null || true)"; then
+    echo "ВНИМАНИЕ: расхождение адресов (мульти-IP):"
+    echo "  автодетект (исходящий маршрут): ${RB_AUTO}"
+    echo "  все домены смотрят на:          ${rb_dns_ip} (назначен интерфейсу)"
+    if [[ "$RB_YES" == "1" || ! -t 0 ]]; then
+      echo "СТОП: молча не выбираю между ними. Укажи целевой явно:"
+      echo "     sudo bash $0 rebind-ip ${rb_dns_ip}   (или ${RB_AUTO}, если нужен он)"
+      exit 1
+    fi
+    echo "Какой адрес слушать на 443?"
+    echo "  1) ${rb_dns_ip} — из DNS (обычно он, если A-записи уже переключены)"
+    echo "  2) ${RB_AUTO} — исходящий адрес сервера (автодетект)"
+    read -rp "Выбор [1/2 или введи свой IP]: " rb_pick
+    case "$rb_pick" in
+      1|"") SERVER_IP="$rb_dns_ip" ;;
+      2)    SERVER_IP="$RB_AUTO" ;;
+      *)    if [[ "$rb_pick" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then SERVER_IP="$rb_pick"
+            else echo "ОШИБКА: непонятный выбор '${rb_pick}'. Ничего не изменено."; exit 1
+            fi ;;
+    esac
+  fi
+
   if command -v ip >/dev/null 2>&1 && ! grep -qwF "$SERVER_IP" <<<"$(ip -4 -o addr show 2>/dev/null || true)"; then
     echo "СТОП: ${SERVER_IP} не назначен ни одному интерфейсу сервера (NAT или другой исходящий адрес): nginx не сможет его слушать."
     echo "      Ничего не изменено. Если нужен другой адрес — укажи тот, что виден в 'ip -4 addr'."
@@ -9084,10 +9252,10 @@ cmd_rebind_ip() {
     exit 1
   fi
 
-  echo "Текущий публичный IP: ${SERVER_IP}"
-  local rb_xh
-  rb_xh=$(xhttp_domain_cfg 2>/dev/null || true)
-  for d in "$DOMAIN" "${REALITY_DOMAIN:-$DOMAIN}" ${rb_xh:+"$rb_xh"}; do
+  echo "Целевой IP: ${SERVER_IP}"
+  local rb_xh2
+  rb_xh2=$(xhttp_domain_cfg 2>/dev/null || true)
+  for d in "$DOMAIN" "${REALITY_DOMAIN:-$DOMAIN}" ${rb_xh2:+"$rb_xh2"}; do
     cur=$(dig +short A "$d" @1.1.1.1 | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
     if [[ "$cur" != "$SERVER_IP" ]]; then
       echo "WARN: $d резолвится в '${cur:-не найден}', а не в ${SERVER_IP}."
@@ -9107,7 +9275,17 @@ cmd_rebind_ip() {
   # v0.7.5 (L4): взводим rollback на окно «правка -> подтверждённый listener»
   RB_CONF="$STREAM_CONF"; RB_BAK="$rb_bak"
   trap 'rebind_ip_rollback "прерван сигналом"; exit 130' INT TERM
-  trap 'RB_HUP=1; rebind_ip_rollback "обрыв терминала (HUP)"; exit 129' HUP
+  # v0.8.4 (ПГ): в detached-процессе HUP-трап не нужен (терминала нет — обрыв
+  # SSH-сессии пользователя фоновый прогон не касается). Автооткат по реальному
+  # сбою (nginx -t / restart / listener) сохраняется в обоих режимах.
+  # (аудит r1 М3): отключаем HUP только при ФАКТИЧЕСКОМ detached-контексте
+  # (stdin не tty — у detached-ребёнка он /dev/null); случайный env-флаг в
+  # интерактивном запуске не лишает HUP-автоотката L4.
+  if [[ "${LUCX_REBIND_DETACHED:-0}" == "1" && ! -t 0 ]]; then
+    trap '' HUP
+  else
+    trap 'RB_HUP=1; rebind_ip_rollback "обрыв терминала (HUP)"; exit 129' HUP
+  fi
   trap 'rebind_ip_rollback "неожиданное завершение (set -e)"; lucx_xui_guard_fire' EXIT
   RB_ROLLBACK_ARMED=1
   # меняется только строка `listen [IP:]443;` (explicit IP или wildcard); других строк sed не касается
@@ -9135,6 +9313,50 @@ cmd_rebind_ip() {
   trap - INT TERM HUP
   trap lucx_xui_guard_fire EXIT
   echo "OK: nginx подтверждён на ${SERVER_IP}:443."
+
+  # v0.8.4 (ПА/ПД): отчёт о ролях адресов. «Вход ≠ выход» — НЕ тревога: для
+  # двух-IP развязки (вход на одном адресе, выход через второй) это штатная
+  # норма (решение владельца 14.12 — клиенты с двумя IP). Инструкция по
+  # переводу в primary — только при расхождении (ПВ); конфиг сети скрипт
+  # не правит (риск обрыва SSH).
+  local rb_out_src rb_xc rb_st_ips rb_st_one
+  rb_out_src=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+' | head -n1 || true)
+  echo ""
+  echo "========== РОЛИ АДРЕСОВ =========="
+  echo "  Вход (listen/DNS):    ${SERVER_IP}"
+  echo "  Выход (src маршрута): ${rb_out_src:-не определён}"
+  if [[ -n "$rb_out_src" && "$rb_out_src" != "$SERVER_IP" ]]; then
+    echo "  Вход ≠ выход: если задумана двух-IP развязка (вход на одном адресе,"
+    echo "  исходящий через второй) — так и должно быть, ничего делать не надо."
+    echo "  Если развязка НЕ планировалась — сделай новый адрес основным:"
+    if [[ -d /etc/netplan ]] && compgen -G "/etc/netplan/*.yaml" >/dev/null 2>&1; then
+      echo "    netplan: в /etc/netplan/*.yaml поставь ${SERVER_IP} ПЕРВЫМ в списке addresses,"
+      echo "    затем: netplan try   (по SSH безопасно: без подтверждения — автооткат через 120 с)"
+    fi
+    if [[ -f /etc/network/interfaces ]]; then
+      echo "    ifupdown: cp /etc/network/interfaces /root/interfaces.bak-\$(date +%Y%m%d),"
+      echo "    затем address = ${SERVER_IP} (шлюз прежний) и 'ifreload -a' (ifupdown2) или"
+      echo "    'systemctl restart networking' — лучше из консоли/KVM (SSH может оборваться)."
+    fi
+    echo "    Проверка после: ip route get 1.1.1.1 — поле src должно стать ${SERVER_IP}."
+  fi
+  # v0.8.4 (ПД): sendThrough в Исходящих xray (двух-IP клиенты). Xray-конфиг
+  # скрипт не правит — это панельная территория; только роли и WARN.
+  rb_xc="/usr/local/x-ui/bin/config.json"
+  if [[ -f "$rb_xc" ]]; then
+    # (аудит r1 М1): проверяются только чистые IPv4; 0.0.0.0 — в xray валидное
+    # «без явной привязки», не WARN. IPv6/ViaCidr/домены парсер молча пропускает.
+    rb_st_ips=$(grep -oP '"sendThrough"\s*:\s*"\K[0-9.]+' "$rb_xc" 2>/dev/null | grep -vxF '0.0.0.0' | sort -u || true)
+    for rb_st_one in $rb_st_ips; do
+      if grep -qwF "$rb_st_one" <<<"$(ip -4 -o addr show 2>/dev/null || true)"; then
+        echo "  Выход xray: sendThrough ${rb_st_one} (назначен интерфейсу — в порядке)"
+      else
+        echo "  ВНИМАНИЕ: sendThrough ${rb_st_one} НЕ назначен интерфейсу — исходящий xray"
+        echo "            сломан: обнови адрес в панели (Исходящие → sendThrough)."
+      fi
+    done
+  fi
+  echo "=================================="
   echo ""
   echo "========== ПАНЕЛЬ: можно / нельзя =========="
   echo "  МОЖНО:   клиентов (добавить/удалить/переименовать), подписки, Инси,"
@@ -12606,6 +12828,7 @@ menu_list() {
   echo "    9    remove-swap    — убрать swap-файл, созданный add-swap"
   echo "   14    zero-sni-shield — не отдавать сертификат домена сканерам (голый IP); с 0.8.0 — и декой при Host ≠ SNI; повторный запуск обновляет щит 0.7.8"
   echo "   15    set-decoy      — свой сайт-заглушка на домене-обложке: HTML-файл или архив по URL; вернуть банк"
+  echo "   16    deploy-hook    — положить certbot deploy-хук (reload nginx+x-ui при продлении сертов)"
   echo "  Резервная копия"
   echo "   10    backup         — зашифрованный архив сервера"
   echo "   11  ⚠ restore        — восстановить архив на новый сервер"
@@ -12696,12 +12919,21 @@ EOF
     7) cat <<'EOF'
 rebind-ip — сменить IP в stream-роутере nginx
   Что делает: после смены IP у провайдера заменяет адрес в строке `listen IP:443;` stream-роутера.
-              Новый IP проверяется (IPv4, назначен интерфейсу сервера). При сбое nginx -t / restart / проверки порта
-              прежний stream-конфиг возвращается автоматически.
+              Целевой IP можно задать явно (аргументом или вводом в меню) — на мульти-IP серверах
+              это рекомендуется: автодетект берёт ИСХОДЯЩИЙ адрес, который после смены может быть
+              старым. При сбое nginx -t / restart / проверки порта прежний stream-конфиг возвращается
+              автоматически. В конце — отчёт о ролях адресов (вход/выход) и, если они различаются,
+              подсказка по переводу нового IP в primary (netplan/interfaces).
+  Варианты:   rebind-ip A.B.C.D — целевой IP явно (рекомендуется на мульти-IP);
+              rebind-ip A.B.C.D --detach — в фоне, не зависит от обрыва SSH (лог /root/rebind-ip-*.log);
+              --yes — без вопросов (при расхождении автодетекта с DNS — СТОП, укажи IP явно).
   Подводные камни:
     - не меняет DNS: A-записи доменов надо обновить самому;
-    - IP, которого нет на интерфейсе сервера, nginx слушать не сможет — команда это проверит;
-    - новый IP определяется автоматически (вручную спросит при сбое), nginx перезапускается: активные соединения рвутся.
+    - не меняет сетевые настройки: сделать новый IP основным (исходящим) — отдельный шаг,
+      команда подскажет команды, но сама конфиг сети не правит;
+    - если домены уже смотрят на новый IP, а автодетект видит старый — команда спросит, какой слушать;
+    - обрыв SSH-сессии в интерактивном запуске = автооткат (для такого случая есть --detach);
+    - nginx перезапускается: активные соединения рвутся.
 EOF
     ;;
     8) cat <<'EOF'
@@ -12813,6 +13045,16 @@ set-decoy — свой сайт-заглушка на домене-обложк�
       строка Sitemap — только если sitemap.xml реально есть).
 EOF
     ;;
+    16) cat <<'EOF'
+deploy-hook — certbot deploy-хук (reload nginx + x-ui после продления)
+  Что делает: кладёт /etc/letsencrypt/renewal-hooks/deploy/lucx-reload.sh — после ЛЮБОГО продления
+              сертификата (cron, systemd-таймер, ручной certbot renew) перезагружает nginx и панель,
+              чтобы подхватить свежие сертификаты. Идемпотентно: хук уже есть — ничего не меняет.
+  Когда нужно: сервер поставлен скриптом до 0.8.3 (на 0.8.3+ хук кладётся при установке сам).
+              healthcheck напомнит, если хука нет (FAIL при активном certbot.timer).
+  Подводные камни: нет — файл не исполняется до ближайшего продления, переживает обновления скрипта.
+EOF
+    ;;
     *) echo "Нет такого пункта: $1" ;;
   esac
   echo
@@ -12886,7 +13128,13 @@ cmd_menu() {
             if menu_yn "Удалить и сертификат Let's Encrypt этого имени?"; then menu_run remove-xhttp --purge-cert; else menu_run remove-xhttp; fi
           fi ;;
       6)  menu_run panel-tunnel ;;
-      7)  menu_card 7; menu_confirm && menu_run rebind-ip ;;
+      7)  menu_card 7
+          read -rp "  Целевой IP (Enter — автоопределение; на мульти-IP укажи явно): " d || d=""
+          d="${d//[[:space:]]/}"
+          if [[ -n "$d" && ! "$d" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "  «${d}» не IPv4-адрес — отмена."
+          elif menu_confirm; then
+            if [[ -n "$d" ]]; then menu_run rebind-ip "$d"; else menu_run rebind-ip; fi
+          fi ;;
       8)  read -rp "  Размер swap: 512M, 1G или 2G (Enter — 1G): " sz || sz=""
           sz="${sz//[[:space:]]/}"; sz="${sz^^}"; [[ -n "$sz" ]] || sz="1G"
           if [[ "$sz" =~ ^(512M|1G|2G)$ ]]; then menu_run add-swap --size "$sz"; else echo "  Допустимо 512M, 1G, 2G — отмена."; fi ;;
@@ -12911,6 +13159,7 @@ cmd_menu() {
       13) menu_card 13; menu_confirm && menu_run remove-bot ;;
       14) menu_card 14; menu_run zero-sni-shield ;;
       15) menu_card 15; menu_run set-decoy ;;
+      16) menu_card 16; menu_run deploy-hook ;;
       *)  echo "Нет такого пункта: ${ch}"; sleep 1 ;;
     esac
   done
@@ -12971,7 +13220,12 @@ case "${1:-install}" in
     cmd_dbip_retry
     ;;
   rebind-ip|rebind|newip)
-    cmd_rebind_ip
+    shift
+    cmd_rebind_ip "$@"
+    ;;
+  deploy-hook|deployhook)
+    # v0.8.4 (П0): самообслуживание certbot deploy-хука (для серверов до 0.8.3)
+    cmd_deploy_hook
     ;;
   zero-sni-shield|zsn)
     cmd_zero_sni_shield
@@ -13048,8 +13302,12 @@ case "${1:-install}" in
     echo "                               (спросит токен @BotFather; env не затирает)"
     echo "  sudo bash $0 remove-bot    — удалить Telegram-бота"
     echo "  sudo bash $0 healthcheck   — проверить текущую связку"
-    echo "  sudo bash $0 rebind-ip     — сменить IP в stream-роутере"
-    echo "                               (после смены IP у провайдера)"
+    echo "  sudo bash $0 rebind-ip [A.B.C.D] [--detach] [--yes] — сменить IP в stream-роутере"
+    echo "                               (после смены IP у провайдера; явный IP — на мульти-IP серверах:"
+    echo "                               автодетект берёт исходящий адрес; --detach — фон без привязки"
+    echo "                               к SSH-сессии, лог /root/rebind-ip-*.log)"
+    echo "  sudo bash $0 deploy-hook   — положить certbot deploy-хук (reload nginx+x-ui при любом"
+    echo "                               продлении сертификата; идемпотентно; для серверов до 0.8.3)"
     echo "  sudo bash $0 zero-sni-shield — запретить отдавать сертификат домена на пустой/чужой SNI"
     echo "                               (антивскрытие домена сканерами; Reality-only, nginx >= 1.19.4;"
     echo "                                с 0.8.0 — и декой при Host ≠ SNI; повторный запуск обновляет щит 0.7.8)"
